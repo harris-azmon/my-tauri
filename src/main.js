@@ -1,6 +1,6 @@
 import * as VTable from '@visactor/vtable';
 
-const { invoke } = window.__TAURI__.core;
+const { invoke, Channel } = window.__TAURI__.core;
 
 let greetInputEl;
 let greetMsgEl;
@@ -24,6 +24,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Fetch records from Rust
   const records = await invoke("get_records");
 
+  // Initialize randomVal for all records to 0 so the column isn't empty
+  records.forEach(r => r.randomVal = 0);
+
   // Initialize VTable
   const option = {
     container: document.getElementById('tableContainer'),
@@ -33,6 +36,16 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   const tableInstance = new VTable.ListTable(option);
+
+  const channel = new Channel();
+  channel.onmessage = ({ row, val }) => {
+    // VTable detects changes by reference. We need to create a new array.
+    // Also updating the row object ensuring reactivity if VTable checks row refs.
+    records[row] = { ...records[row], randomVal: val };
+    tableInstance.setRecords([...records]);
+  };
+
+  invoke('start_random_updates', { channel });
 
   tableInstance.on(VTable.ListTable.EVENT_TYPE.BUTTON_CLICK, (e) => {
     const record = tableInstance.getRecordByCell(e.col, e.row);
@@ -101,6 +114,11 @@ const columns = [
     title: 'Action',
     cellType: 'button',
     text: 'Select',
+    width: 'auto'
+  },
+  {
+    field: 'randomVal',
+    title: 'Random Value',
     width: 'auto'
   }
 ];

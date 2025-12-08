@@ -1,3 +1,14 @@
+use rand::Rng;
+use serde::Serialize;
+use std::{thread, time::Duration};
+use tauri::ipc::Channel;
+
+#[derive(Clone, Serialize)]
+struct RandomPayload {
+    row: usize,
+    val: u32,
+}
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -259,11 +270,28 @@ fn get_records() -> Vec<serde_json::Value> {
     serde_json::from_str(records_json).unwrap()
 }
 
+#[tauri::command]
+fn start_random_updates(channel: Channel<RandomPayload>) {
+    thread::spawn(move || {
+        let mut rng = rand::thread_rng();
+        loop {
+            let row = rng.gen_range(0..20); // 20 records
+            let val = rng.gen_range(0..1000);
+            channel.send(RandomPayload { row, val }).unwrap();
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet, get_records])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            get_records,
+            start_random_updates
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
