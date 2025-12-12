@@ -2062,6 +2062,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "once_cell",
  "prost",
  "prost-build",
  "protobuf-src",

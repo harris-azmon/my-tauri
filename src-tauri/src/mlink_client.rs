@@ -1,11 +1,11 @@
 use crate::buffer_state::SharedBufferState;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use prost::Message as ProstMessage;
+use serde::Serialize;
+use tokio::sync::watch;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
-use url::Url; // Rename to avoid conflict with tungstenite Message
+use url::Url;
 
-// Define a minimal struct for peeking just the key.
-// Prost will ignore fields with tags 2, 3, 4... etc. efficiently.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PeekTicker {
     #[prost(message, tag = "1")]
@@ -18,75 +18,74 @@ pub struct PeekTickerKey {
     pub ticker: String,
 }
 
-pub async fn connect_and_listen(url_str: String, buffer: SharedBufferState) {
+#[derive(Clone, Serialize)]
+pub struct SubscriptionAck {
+    pub type_: String,
+    pub accepted: Vec<String>,
+    pub rejected: Vec<String>,
+    pub active: Vec<String>,
+}
+
+pub async fn connect_and_listen(
+    url_str: String,
+    buffer: SharedBufferState,
+    ack_channel: tauri::ipc::Channel<SubscriptionAck>,
+    mut subscription_rx: watch::Receiver<Vec<String>>,
+) {
     let url = Url::parse(&url_str).expect("Invalid MLink URL");
 
     loop {
         println!("Connecting to {}...", url);
         match connect_async(url.to_string()).await {
             Ok((ws_stream, _)) => {
-                println!("Connected to MLink!");
-                let (_, mut read) = ws_stream.split();
+                println!("Connected to server");
+                let (mut write, mut read) = ws_stream.split();
+
+                // Send initial subscription snapshot
+                let initial = subscription_rx.borrow().clone();
+                if let Err(e) = send_subscription(&mut write, initial).await {
+                    eprintln!("Failed to send initial subscription: {}", e);
+                }
+
+                let mut updates_rx = subscription_rx.clone();
+                let write_task = tokio::spawn(async move {
+                    while updates_rx.changed().await.is_ok() {
+                        let latest = updates_rx.borrow().clone();
+                        if let Err(e) = send_subscription(&mut write, latest).await {
+                            eprintln!("Failed to send subscription update: {}", e);
+                            break;
+                        }
+                    }
+                });
 
                 while let Some(msg) = read.next().await {
                     match msg {
                         Ok(Message::Binary(data)) => {
-                            // The user says: "The WebSocket stream contains a header before the Protobuf message."
-                            // Header: \r\n (2) + P (1) + Length (11) = 14 bytes.
-                            // We need to parse this.
-                            // Assuming 'data' contains one or more full frames.
-
-                            let mut cursor = 0;
-                            while cursor < data.len() {
-                                if data.len() - cursor < 14 {
-                                    break; // Not enough bytes for header
+                            handle_binary_frame(&data, &buffer);
+                        }
+                        Ok(Message::Text(text)) => {
+                            if let Ok(ack_value) = serde_json::from_str::<serde_json::Value>(&text)
+                            {
+                                if ack_value.get("type")
+                                    == Some(&serde_json::Value::String("subscription_ack".into()))
+                                {
+                                    let ack = SubscriptionAck {
+                                        type_: "subscription_ack".into(),
+                                        accepted: ack_value
+                                            .get("accepted")
+                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                            .unwrap_or_default(),
+                                        rejected: ack_value
+                                            .get("rejected")
+                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                            .unwrap_or_default(),
+                                        active: ack_value
+                                            .get("active")
+                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                            .unwrap_or_default(),
+                                    };
+                                    let _ = ack_channel.send(ack);
                                 }
-
-                                // Check for \r\nP signature
-                                if &data[cursor..cursor + 3] != b"\r\nP" {
-                                    // If we lose sync, strictly we might want to close or search.
-                                    // For now, assume sync.
-                                    // Or maybe just skip?
-                                    // println!("Invalid header signature at {}", cursor);
-                                    cursor += 1;
-                                    continue;
-                                }
-
-                                // Parse length (11 bytes string)
-                                let len_str_bytes = &data[cursor + 3..cursor + 14];
-                                let len_str = String::from_utf8_lossy(len_str_bytes);
-                                let msg_len: usize = match len_str.trim().parse() {
-                                    Ok(l) => l,
-                                    Err(_) => {
-                                        // println!("Failed to parse length: {}", len_str);
-                                        cursor += 14;
-                                        continue;
-                                    }
-                                };
-
-                                let msg_start = cursor + 14;
-                                let msg_end = msg_start + msg_len;
-
-                                if msg_end > data.len() {
-                                    // Partial message? In a simple implementation we might drop it
-                                    // or buffer it (complex).
-                                    // Assuming MLink sends complete frames for now as per "Ingest... Strip... Peek".
-                                    // If we need buffering across chunks, that's a bigger task.
-                                    break;
-                                }
-
-                                let proto_bytes = &data[msg_start..msg_end];
-
-                                // Peek logic
-                                if let Ok(peek) = PeekTicker::decode(proto_bytes) {
-                                    if let Some(tk) = peek.ticker_key {
-                                        // Insert into Conflation Map
-                                        // We store the RAW bytes (proto_bytes) not the decoded struct.
-                                        buffer.update(tk.ticker, proto_bytes.to_vec());
-                                    }
-                                }
-
-                                cursor = msg_end;
                             }
                         }
                         Ok(Message::Close(_)) => break,
@@ -97,13 +96,66 @@ pub async fn connect_and_listen(url_str: String, buffer: SharedBufferState) {
                         _ => {}
                     }
                 }
+
+                write_task.abort();
             }
             Err(e) => {
                 eprintln!("Connection failed: {}", e);
             }
         }
 
-        // Reconnect delay
         tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
     }
+}
+
+fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
+    let mut cursor = 0;
+    while cursor < data.len() {
+        if data.len() - cursor < 14 {
+            break;
+        }
+
+        if &data[cursor..cursor + 3] != b"\r\nP" {
+            cursor += 1;
+            continue;
+        }
+
+        let len_str_bytes = &data[cursor + 3..cursor + 14];
+        let len_str = String::from_utf8_lossy(len_str_bytes);
+        let msg_len: usize = match len_str.trim().parse() {
+            Ok(l) => l,
+            Err(_) => {
+                cursor += 14;
+                continue;
+            }
+        };
+
+        let msg_start = cursor + 14;
+        let msg_end = msg_start + msg_len;
+        if msg_end > data.len() {
+            break;
+        }
+
+        let proto_bytes = &data[msg_start..msg_end];
+        if let Ok(peek) = PeekTicker::decode(proto_bytes) {
+            if let Some(tk) = peek.ticker_key {
+                buffer.update(tk.ticker, proto_bytes.to_vec());
+            }
+        }
+
+        cursor = msg_end;
+    }
+}
+
+async fn send_subscription(
+    writer: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    tickers: Vec<String>,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    let payload = serde_json::json!({
+        "type": "subscribe",
+        "tickers": tickers
+    });
+    writer
+        .send(Message::Text(payload.to_string().into()))
+        .await
 }

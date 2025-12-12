@@ -1,19 +1,54 @@
+use once_cell::sync::Lazy;
 use rand::Rng;
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{thread, time::Duration};
 use tauri::ipc::Channel;
+use tokio::sync::watch;
 
 pub mod buffer_state;
 pub mod mlink_client;
 pub mod proto_utils;
 
 use buffer_state::BufferState;
+use mlink_client::{connect_and_listen, SubscriptionAck};
 
 #[derive(Clone, Serialize)]
 struct RandomPayload {
     row: usize,
     val: u32,
+}
+
+static SUBSCRIPTION_SENDER: Lazy<Mutex<Option<watch::Sender<Vec<String>>>>> =
+    Lazy::new(|| Mutex::new(None));
+
+fn set_subscription_sender(sender: watch::Sender<Vec<String>>) {
+    if let Ok(mut guard) = SUBSCRIPTION_SENDER.lock() {
+        *guard = Some(sender);
+    }
+}
+
+fn with_subscription_sender<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&watch::Sender<Vec<String>>) -> R,
+{
+    SUBSCRIPTION_SENDER
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(f))
+}
+
+#[tauri::command]
+fn update_subscriptions(tickers: Vec<String>) -> Result<(), String> {
+    let normalized: Vec<String> = tickers
+        .into_iter()
+        .map(|t| t.trim().to_uppercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    with_subscription_sender(|sender| sender.send(normalized.clone()))
+        .ok_or_else(|| "No active connection".to_string())?
+        .map_err(|e| e.to_string())
 }
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -58,19 +93,26 @@ fn start_random_updates(channel: Channel<RandomPayload>) {
 }
 
 #[tauri::command]
-async fn start_mlink(channel: Channel<Vec<Vec<u8>>>, url: String) {
+async fn start_mlink(
+    data_channel: Channel<Vec<Vec<u8>>>,
+    ack_channel: Channel<SubscriptionAck>,
+    url: String,
+    initial_tickers: Vec<String>,
+) {
     let buffer = Arc::new(BufferState::new());
     let buf_for_net = buffer.clone();
     let buf_for_ui = buffer.clone();
 
+    let (sub_tx, sub_rx) = watch::channel(initial_tickers);
+    set_subscription_sender(sub_tx.clone());
+
     // Spawn Network Thread
-    // Note: In a real app we would want to manage the lifecycle of this connection
-    // and allow passing the URL.
-    tokio::spawn(async move {
-        // Using a demo URL or the one provided in spec.
-        // Real MLink auth requires session, but we'll stick to the structure.
-        mlink_client::connect_and_listen(url, buf_for_net).await;
-    });
+    tokio::spawn(connect_and_listen(
+        url.clone(),
+        buf_for_net,
+        ack_channel,
+        sub_rx.clone(),
+    ));
 
     // Spawn UI Throttler Thread (33ms = ~30 FPS)
     tokio::spawn(async move {
@@ -79,7 +121,7 @@ async fn start_mlink(channel: Channel<Vec<Vec<u8>>>, url: String) {
             interval.tick().await;
             let batch = buf_for_ui.drain();
             if !batch.is_empty() {
-                if channel.send(batch).is_err() {
+                if data_channel.send(batch).is_err() {
                     break; // Channel closed
                 }
             }
@@ -95,7 +137,8 @@ pub fn run() {
             greet,
             get_records,
             start_random_updates,
-            start_mlink
+            start_mlink,
+            update_subscriptions
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
