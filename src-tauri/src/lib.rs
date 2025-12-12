@@ -7,11 +7,12 @@ use tauri::ipc::Channel;
 use tokio::sync::watch;
 
 pub mod buffer_state;
-pub mod mlink_client;
+pub mod databento_client;
+pub mod mock_client;
 pub mod proto_utils;
 
 use buffer_state::BufferState;
-use mlink_client::{connect_and_listen, SubscriptionAck};
+use databento_client::SubscriptionAck;
 
 #[derive(Clone, Serialize)]
 struct RandomPayload {
@@ -93,7 +94,7 @@ fn start_random_updates(channel: Channel<RandomPayload>) {
 }
 
 #[tauri::command]
-async fn start_mlink(
+async fn start_databento(
     data_channel: Channel<Vec<Vec<u8>>>,
     ack_channel: Channel<SubscriptionAck>,
     url: String,
@@ -107,12 +108,22 @@ async fn start_mlink(
     set_subscription_sender(sub_tx.clone());
 
     // Spawn Network Thread
-    tokio::spawn(connect_and_listen(
-        url.clone(),
-        buf_for_net,
-        ack_channel,
-        sub_rx.clone(),
-    ));
+    if url.starts_with("ws://") || url.starts_with("wss://") {
+        println!("Using Mock Client for {}", url);
+        tokio::spawn(mock_client::connect_and_stream(
+            url,
+            buf_for_net,
+            ack_channel,
+            sub_rx.clone(),
+        ));
+    } else {
+        println!("Using Databento Client");
+        tokio::spawn(databento_client::connect_and_stream(
+            buf_for_net,
+            ack_channel,
+            sub_rx.clone(),
+        ));
+    }
 
     // Spawn UI Throttler Thread (33ms = ~30 FPS)
     tokio::spawn(async move {
@@ -137,7 +148,7 @@ pub fn run() {
             greet,
             get_records,
             start_random_updates,
-            start_mlink,
+            start_databento,
             update_subscriptions
         ])
         .run(tauri::generate_context!())

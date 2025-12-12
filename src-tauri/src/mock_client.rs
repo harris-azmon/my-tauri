@@ -1,58 +1,57 @@
 use crate::buffer_state::SharedBufferState;
+use crate::databento_client::SubscriptionAck;
 use futures_util::{SinkExt, StreamExt};
-use prost::Message as ProstMessage;
-use serde::Serialize;
+use prost::Message;
+use tauri::ipc::Channel;
 use tokio::sync::watch;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio_tungstenite::{connect_async, tungstenite::protocol::Message as WsMessage};
 use url::Url;
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PeekTicker {
-    #[prost(message, tag = "1")]
-    pub ticker_key: Option<PeekTickerKey>,
+pub mod spiderrock {
+    include!(concat!(env!("OUT_DIR"), "/spiderrock.rs"));
 }
+use spiderrock::StockBookQuote;
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct PeekTickerKey {
-    #[prost(string, tag = "1")]
-    pub ticker: String,
-}
+// Reuse PeekTicker if needed for parsing legacy stream,
+// but based on server.py, it sends: b"\r\nP" + len_str + proto_bytes
+// The server.py sends StockBookQuote directly.
+// We need to parse this framing.
 
-#[derive(Clone, Serialize)]
-pub struct SubscriptionAck {
-    pub type_: String,
-    pub accepted: Vec<String>,
-    pub rejected: Vec<String>,
-    pub active: Vec<String>,
-}
-
-pub async fn connect_and_listen(
+pub async fn connect_and_stream(
     url_str: String,
     buffer: SharedBufferState,
-    ack_channel: tauri::ipc::Channel<SubscriptionAck>,
-    mut subscription_rx: watch::Receiver<Vec<String>>,
+    ack_channel: Channel<SubscriptionAck>,
+    subscription_rx: watch::Receiver<Vec<String>>,
 ) {
-    let url = Url::parse(&url_str).expect("Invalid MLink URL");
+    let url = Url::parse(&url_str).expect("Invalid WebSocket URL");
 
     loop {
-        println!("Connecting to {}...", url);
+        println!("MockClient: Connecting to {}...", url);
         match connect_async(url.to_string()).await {
             Ok((ws_stream, _)) => {
-                println!("Connected to server");
+                println!("MockClient: Connected");
                 let (mut write, mut read) = ws_stream.split();
 
-                // Send initial subscription snapshot
+                // Send initial subscription (MOCK)
                 let initial = subscription_rx.borrow().clone();
                 if let Err(e) = send_subscription(&mut write, initial).await {
-                    eprintln!("Failed to send initial subscription: {}", e);
+                    eprintln!("MockClient: Failed to send initial: {}", e);
                 }
 
                 let mut updates_rx = subscription_rx.clone();
+                let mut write = write; // Move into task? No, we need split.
+                                       // We can spawn a writer task or just ignore updates for now for simplicity of mock.
+                                       // Let's spawn a writer task.
+
+                // We need to wrap write in Arc/Mutex or just spawn a task that takes it?
+                // Split gives us WriteHalf.
+
+                // Simplified Writer Task
                 let write_task = tokio::spawn(async move {
                     while updates_rx.changed().await.is_ok() {
                         let latest = updates_rx.borrow().clone();
                         if let Err(e) = send_subscription(&mut write, latest).await {
-                            eprintln!("Failed to send subscription update: {}", e);
+                            eprintln!("MockClient: Write error: {}", e);
                             break;
                         }
                     }
@@ -60,10 +59,11 @@ pub async fn connect_and_listen(
 
                 while let Some(msg) = read.next().await {
                     match msg {
-                        Ok(Message::Binary(data)) => {
+                        Ok(WsMessage::Binary(data)) => {
                             handle_binary_frame(&data, &buffer);
                         }
-                        Ok(Message::Text(text)) => {
+                        Ok(WsMessage::Text(text)) => {
+                            // Handle Ack from python server
                             if let Ok(ack_value) = serde_json::from_str::<serde_json::Value>(&text)
                             {
                                 if ack_value.get("type")
@@ -88,24 +88,32 @@ pub async fn connect_and_listen(
                                 }
                             }
                         }
-                        Ok(Message::Close(_)) => break,
-                        Err(e) => {
-                            eprintln!("WebSocket error: {}", e);
-                            break;
-                        }
+                        Ok(WsMessage::Close(_)) => break,
+                        Err(_) => break,
                         _ => {}
                     }
                 }
-
                 write_task.abort();
             }
             Err(e) => {
-                eprintln!("Connection failed: {}", e);
+                eprintln!("MockClient: Connection failed: {}", e);
             }
         }
-
-        tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
     }
+}
+
+async fn send_subscription(
+    writer: &mut (impl SinkExt<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    tickers: Vec<String>,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    let payload = serde_json::json!({
+        "type": "subscribe",
+        "tickers": tickers
+    });
+    writer
+        .send(WsMessage::Text(payload.to_string().into()))
+        .await
 }
 
 fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
@@ -115,6 +123,7 @@ fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
             break;
         }
 
+        // framing: \r\nP + 11 bytes len
         if &data[cursor..cursor + 3] != b"\r\nP" {
             cursor += 1;
             continue;
@@ -137,25 +146,18 @@ fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
         }
 
         let proto_bytes = &data[msg_start..msg_end];
-        if let Ok(peek) = PeekTicker::decode(proto_bytes) {
-            if let Some(tk) = peek.ticker_key {
+
+        // Verify it decodes to StockBookQuote
+        if let Ok(quote) = StockBookQuote::decode(proto_bytes) {
+            // It matches!
+            // Store raw bytes as requested (State Passthrough for Mock)
+            // But wait, our buffer uses KEY -> Bytes.
+            // We need to extract the key from the quote.
+            if let Some(tk) = quote.ticker_key {
                 buffer.update(tk.ticker, proto_bytes.to_vec());
             }
         }
 
         cursor = msg_end;
     }
-}
-
-async fn send_subscription(
-    writer: &mut (impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
-    tickers: Vec<String>,
-) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-    let payload = serde_json::json!({
-        "type": "subscribe",
-        "tickers": tickers
-    });
-    writer
-        .send(Message::Text(payload.to_string().into()))
-        .await
 }

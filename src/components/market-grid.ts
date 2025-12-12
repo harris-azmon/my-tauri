@@ -175,7 +175,7 @@ export class MarketGrid extends LitElement {
       this.requestUpdate();
     };
 
-    await invoke('start_mlink', {
+    await invoke('start_databento', {
       dataChannel: this.dataChannel,
       ackChannel: this.ackChannel,
       url: this.url,
