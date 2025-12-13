@@ -1,9 +1,12 @@
-import { LitElement, html, css, PropertyValues } from 'lit';
-import { customElement, query } from 'lit/decorators.js';
-import * as VTable from '@visactor/vtable';
+import { LitElement, html, css } from 'lit';
+import { customElement } from 'lit/decorators.js';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { spiderrock } from '../generated/spiderrock';
 import './ticker-subscription';
+import './connection-control';
+import './alert-banner';
+import './data-grid';
+import type { GridRecord } from './data-grid';
 
 const { StockBookQuote } = spiderrock;
 
@@ -16,10 +19,6 @@ type SubscriptionAck = {
 
 @customElement('market-grid')
 export class MarketGrid extends LitElement {
-  @query('#grid-container')
-  gridContainer!: HTMLDivElement;
-
-  private tableInstance?: VTable.ListTable;
   private dataChannel?: Channel<Uint8Array[]>;
   private ackChannel?: Channel<SubscriptionAck>;
 
@@ -28,7 +27,8 @@ export class MarketGrid extends LitElement {
   private subscribedTickers: string[] = ['AAPL', 'GOOG', 'MSFT', 'TSLA', 'AMZN'];
   private unsupportedTickers: string[] = [];
 
-  private marketMap = new Map<string, any>();
+  private marketMap = new Map<string, GridRecord>();
+  private gridRecords: GridRecord[] = [];
 
   static styles = css`
     :host {
@@ -40,76 +40,7 @@ export class MarketGrid extends LitElement {
       color: #e0e0e0;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
     }
-    #controls {
-      padding: 10px;
-      background-color: #2d2d2d;
-      border-bottom: 1px solid #3d3d3d;
-      display: flex;
-      gap: 10px;
-      align-items: center;
-    }
-    input {
-      flex: 1;
-      padding: 8px;
-      background-color: #1e1e1e;
-      border: 1px solid #3d3d3d;
-      color: #fff;
-      border-radius: 4px;
-    }
-    button {
-      padding: 8px 16px;
-      background-color: #007acc;
-      color: white;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-    button:hover {
-      background-color: #005999;
-    }
-    button:disabled {
-      background-color: #444;
-      cursor: not-allowed;
-    }
-    #grid-container {
-      flex: 1;
-      width: 100%;
-      overflow: hidden;
-    }
-    #alerts {
-      padding: 8px 12px;
-      background: #3a1f1f;
-      color: #ff6b6b;
-      border-bottom: 1px solid #5c2b2b;
-      font-size: 13px;
-    }
   `;
-
-  async firstUpdated(_changedProperties: PropertyValues) {
-    super.firstUpdated(_changedProperties);
-    this.initVTable();
-  }
-
-  initVTable() {
-    const columns = [
-      { field: 'ticker', title: 'Ticker', width: 100, sort: true },
-      { field: 'bidPrice', title: 'Bid', width: 100, style: { color: '#00ff00' } },
-      { field: 'bidSize', title: 'Bid Sz', width: 80 },
-      { field: 'askPrice', title: 'Ask', width: 100, style: { color: '#ff0000' } },
-      { field: 'askSize', title: 'Ask Sz', width: 80 },
-      { field: 'lastPrice', title: 'Last', width: 100 },
-      { field: 'volume', title: 'Vol', width: 100 },
-      { field: 'timestamp', title: 'Time', width: 150 },
-    ];
-
-    this.tableInstance = new VTable.ListTable(this.gridContainer, {
-      records: [],
-      columns,
-      theme: VTable.themes.DARK,
-      defaultRowHeight: 30,
-      autoWrapText: false,
-    });
-  }
 
   async toggleConnection() {
     if (this.isStreaming) {
@@ -124,7 +55,7 @@ export class MarketGrid extends LitElement {
     this.dataChannel = undefined;
     this.ackChannel = undefined;
     this.marketMap.clear();
-    this.tableInstance?.setRecords([]);
+    this.gridRecords = [];
     this.isStreaming = false;
     this.requestUpdate();
   }
@@ -170,7 +101,7 @@ export class MarketGrid extends LitElement {
       this.unsupportedTickers = ack.rejected;
       if (!ack.active.length) {
         this.marketMap.clear();
-        this.tableInstance?.setRecords([]);
+        this.gridRecords = [];
       }
       this.requestUpdate();
     };
@@ -183,7 +114,7 @@ export class MarketGrid extends LitElement {
     });
   }
 
-  private applyBatch(updates: any[]) {
+  private applyBatch(updates: GridRecord[]) {
     let hasChanges = false;
     updates.forEach(rec => {
       if (this.subscribedTickers.includes(rec.ticker)) {
@@ -192,11 +123,11 @@ export class MarketGrid extends LitElement {
       }
     });
 
-    if (hasChanges && this.tableInstance) {
-      const allRecords = Array.from(this.marketMap.entries())
+    if (hasChanges) {
+      this.gridRecords = Array.from(this.marketMap.entries())
         .filter(([ticker]) => this.subscribedTickers.includes(ticker))
         .map(([, value]) => value);
-      this.tableInstance.setRecords(allRecords);
+      this.requestUpdate();
     }
   }
 
@@ -206,9 +137,8 @@ export class MarketGrid extends LitElement {
       Array.from(this.marketMap.entries()).filter(([ticker]) => this.subscribedTickers.includes(ticker))
     );
 
-    if (this.tableInstance) {
-      this.tableInstance.setRecords(Array.from(this.marketMap.values()));
-    }
+    this.gridRecords = Array.from(this.marketMap.values());
+    this.requestUpdate();
 
     try {
       await invoke('update_subscriptions', { tickers: this.subscribedTickers });
@@ -217,26 +147,38 @@ export class MarketGrid extends LitElement {
     }
   }
 
+  private handleUrlChanged(e: CustomEvent) {
+    this.url = e.detail.url;
+  }
+
+  private handleToggleConnection() {
+    this.toggleConnection();
+  }
+
   render() {
     return html`
-      ${this.unsupportedTickers.length
-        ? html`<div id="alerts">Unsupported tickers: ${this.unsupportedTickers.join(', ')} (ignored by server)</div>`
-        : ''}
+      <alert-banner
+        .messages=${this.unsupportedTickers.length 
+          ? [`Unsupported tickers: ${this.unsupportedTickers.join(', ')} (ignored by server)`]
+          : []}
+        type="warning"
+      ></alert-banner>
+      
       <ticker-subscription
         .subscribedTickers=${this.subscribedTickers}
         @tickers-changed=${this.handleTickersChanged}
       ></ticker-subscription>
-      <div id="controls">
-        <input
-          type="text"
-          .value=${this.url}
-          @input=${(e: Event) => (this.url = (e.target as HTMLInputElement).value)}
-          ?disabled=${this.isStreaming}
-          placeholder="WebSocket URL (e.g., ws://localhost:8765)"
-        />
-        <button @click=${this.toggleConnection}>${this.isStreaming ? 'Disconnect' : 'Connect'}</button>
-      </div>
-      <div id="grid-container"></div>
+      
+      <connection-control
+        .url=${this.url}
+        .isConnected=${this.isStreaming}
+        @url-changed=${this.handleUrlChanged}
+        @toggle-connection=${this.handleToggleConnection}
+      ></connection-control>
+      
+      <data-grid
+        .records=${this.gridRecords}
+      ></data-grid>
     `;
   }
 }
