@@ -22,6 +22,37 @@ app-data-grid {
   overflow: hidden;
 }
 
+/* Window controls for the Open Add Rows button */
+.window-controls {
+  padding: 10px;
+  background-color: #2d2d2d;
+  border-top: 1px solid #3d3d3d;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-start;
+}
+
+.control-button {
+  padding: 8px 16px;
+  background-color: #007acc;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color 0.2s;
+  min-width: 100px;
+}
+
+.control-button:hover {
+  background-color: #005999;
+}
+
+.control-button:active {
+  background-color: #004578;
+}
+
 .logo.vanilla:hover {
   filter: drop-shadow(0 0 2em #ffe21c);
 }

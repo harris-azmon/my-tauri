@@ -11,10 +11,13 @@
 <body>
   <!-- Multiple independent components in the body -->
   <app-alert-banner></app-alert-banner>
-  <app-ticker-subscription></app-ticker-subscription>
-  <app-connection-control></app-connection-control>
   <app-data-grid></app-data-grid>
-  
+
+  <!-- Button to open the Add Rows window -->
+  <div class="window-controls">
+    <button id="open-add-rows" type="button" class="control-button">Open Add Rows Window</button>
+  </div>
+
   <script type="module" src="/main.ts"></script>
 </body>
 
