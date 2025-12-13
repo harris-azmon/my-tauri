@@ -1,0 +1,29 @@
+# Development Configuration
+# This file overrides default.toml settings for development environment
+# This is the default environment if APP_ENV or RUN_MODE is not set
+
+[app]
+environment = "development"
+debug = true
+
+[databento]
+# Development can use shorter timeouts for faster feedback
+timeout_secs = 15
+max_reconnect_attempts = 3
+
+[websocket]
+default_url = "ws://localhost:8765"
+timeout_secs = 15
+
+[ui]
+# Fast updates for development
+update_interval_ms = 33
+default_tickers = ["AAPL", "GOOG", "MSFT"]
+
+[ui.window]
+title = "Market Data - Development"
+
+[logging]
+level = "debug"
+file_enabled = false
+console_enabled = true

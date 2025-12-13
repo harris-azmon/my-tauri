@@ -1,0 +1,185 @@
+# ============================================================================
+# Default Configuration Example
+# ============================================================================
+# This is an example configuration file showing all available settings.
+# Copy this file to 'default.toml' and customize as needed.
+#
+# Configuration Loading Order (last wins):
+#   1. default.toml (this file)
+#   2. {environment}.toml (e.g., development.toml, production.toml)
+#   3. Environment variables (APP__SECTION__KEY format)
+#
+# For Option<T> fields, omit the key entirely or use environment variables
+# ============================================================================
+
+# ============================================================================
+# Application Settings
+# ============================================================================
+[app]
+# Application name
+name = "my-tauri"
+
+# Application version (should match Cargo.toml)
+version = "0.1.0"
+
+# Runtime environment: "development", "staging", or "production"
+# Can be overridden with APP_ENV or RUN_MODE environment variable
+environment = "development"
+
+# Enable debug mode (verbose logging, extra checks)
+debug = true
+
+# ============================================================================
+# Databento API Configuration
+# ============================================================================
+[databento]
+# API Key - IMPORTANT: Do NOT set this here!
+# Instead, use the DATABENTO_API_KEY environment variable
+# or APP__DATABENTO__API_KEY
+# Omit this field to use environment variable only
+# api_key = "your_key_here"  # NEVER commit this!
+
+# Dataset to use (e.g., "GLBX.MDP3", "XNAS.ITCH", etc.)
+# See: https://databento.com/docs/schemas-and-data-formats/dataset
+dataset = "GLBX.MDP3"
+
+# Schema type (e.g., "mbp-1", "mbp-10", "trades", "ohlcv-1s")
+# See: https://databento.com/docs/schemas-and-data-formats/schema
+schema = "mbp-1"
+
+# Connection timeout in seconds
+# How long to wait for initial connection
+timeout_secs = 30
+
+# Enable automatic reconnection on disconnect
+auto_reconnect = true
+
+# Maximum number of reconnection attempts
+# Set to 0 for unlimited (not recommended)
+max_reconnect_attempts = 5
+
+# ============================================================================
+# WebSocket Configuration (for mock/test server)
+# ============================================================================
+[websocket]
+# Default WebSocket URL for mock server
+# Format: ws://host:port or wss://host:port
+default_url = "ws://localhost:8765"
+
+# WebSocket connection timeout in seconds
+timeout_secs = 30
+
+# Enable TLS/SSL for WebSocket connections
+# Use true for wss:// URLs
+use_tls = false
+
+# Ping interval in seconds to keep connection alive
+# Set to 0 to disable ping
+ping_interval_secs = 30
+
+# ============================================================================
+# UI Configuration
+# ============================================================================
+[ui]
+# UI update interval in milliseconds
+# Lower = more responsive but higher CPU usage
+# Higher = less CPU but slower updates
+# Examples:
+#   16ms  ≈ 60 FPS (very responsive)
+#   33ms  ≈ 30 FPS (balanced)
+#   50ms  ≈ 20 FPS (efficient)
+#   100ms ≈ 10 FPS (low CPU)
+update_interval_ms = 33
+
+# Maximum number of records to keep in memory
+# Older records are discarded when limit is reached
+max_display_records = 1000
+
+# Default tickers to subscribe to on startup
+# Can be overridden via APP__UI__DEFAULT_TICKERS='["AAPL","GOOG"]'
+default_tickers = ["AAPL", "GOOG", "MSFT", "TSLA", "AMZN"]
+
+# ============================================================================
+# Window Configuration
+# ============================================================================
+[ui.window]
+# Window width in pixels
+width = 800
+
+# Window height in pixels
+height = 600
+
+# Allow window resizing
+resizable = false
+
+# Window title
+# Can include environment name for clarity
+title = "Market Data - Development"
+
+# ============================================================================
+# Logging Configuration
+# ============================================================================
+[logging]
+# Log level: "trace", "debug", "info", "warn", or "error"
+# trace = most verbose, error = least verbose
+level = "debug"
+
+# Enable logging to file
+file_enabled = false
+
+# Log file path (only used if file_enabled = true)
+# Omit this field if file_enabled = false
+# file_path = "logs/app.log"
+
+# Enable logging to console/terminal
+console_enabled = true
+
+# ============================================================================
+# Environment Variable Overrides
+# ============================================================================
+# Any setting can be overridden using environment variables with this format:
+#
+#   APP__SECTION__SUBSECTION__KEY=value
+#
+# Examples:
+#   APP__DATABENTO__API_KEY=your_key_here
+#   APP__UI__UPDATE_INTERVAL_MS=50
+#   APP__UI__WINDOW__WIDTH=1024
+#   APP__LOGGING__LEVEL=info
+#   APP__UI__DEFAULT_TICKERS='["NVDA","AMD"]'
+#
+# Note: Use double underscore (__) as separator for nested values
+# ============================================================================
+
+# ============================================================================
+# Tips and Best Practices
+# ============================================================================
+# 1. NEVER commit API keys or secrets to version control
+#    - Use environment variables for sensitive data
+#    - Add .env to .gitignore
+#
+# 2. Use environment-specific files for different deployments
+#    - development.toml for local development
+#    - staging.toml for staging environment
+#    - production.toml for production deployment
+#
+# 3. Keep default.toml as a template with safe defaults
+#    - Document all available options
+#    - Use placeholder values
+#    - Include helpful comments
+#
+# 4. Validate your configuration
+#    - The app will fail fast on invalid config
+#    - Check startup logs for loaded values
+#    - Test with different environments
+#
+# 5. Performance tuning
+#    - Lower update_interval_ms for responsiveness
+#    - Higher update_interval_ms for efficiency
+#    - Adjust max_display_records based on memory
+#
+# 6. Security
+#    - Use TLS (use_tls = true) in production
+#    - Set appropriate timeouts
+#    - Enable file logging for audit trails
+# ============================================================================

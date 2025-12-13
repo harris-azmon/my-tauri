@@ -1,0 +1,42 @@
+# Default Configuration
+# This file contains the base configuration that applies to all environments
+# Values here can be overridden by environment-specific files or environment variables
+
+[app]
+name = "my-tauri"
+version = "0.1.0"
+environment = "development"
+debug = true
+
+[databento]
+# API key should be set via DATABENTO_API_KEY environment variable
+# or APP__DATABENTO__API_KEY for consistency
+# Leave as null to use environment variable
+dataset = "GLBX.MDP3"
+schema = "mbp-1"
+timeout_secs = 30
+auto_reconnect = true
+max_reconnect_attempts = 5
+
+[websocket]
+default_url = "ws://localhost:8765"
+timeout_secs = 30
+use_tls = false
+ping_interval_secs = 30
+
+[ui]
+# Update interval in milliseconds (~30 FPS)
+update_interval_ms = 33
+max_display_records = 1000
+default_tickers = ["AAPL", "GOOG", "MSFT", "TSLA", "AMZN"]
+
+[ui.window]
+width = 800
+height = 600
+resizable = false
+title = "Market Data - Development"
+
+[logging]
+level = "debug"
+file_enabled = false
+console_enabled = true

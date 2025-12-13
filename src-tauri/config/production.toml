@@ -1,0 +1,31 @@
+# Production Configuration
+# This file overrides default.toml settings for production environment
+# Set APP_ENV=production or RUN_MODE=production to use this configuration
+
+[app]
+environment = "production"
+debug = false
+
+[databento]
+# In production, API key MUST come from environment variable
+timeout_secs = 60
+max_reconnect_attempts = 10
+
+[websocket]
+timeout_secs = 60
+use_tls = true
+ping_interval_secs = 60
+
+[ui]
+# Slightly slower updates in production to reduce CPU usage
+update_interval_ms = 50
+max_display_records = 5000
+
+[ui.window]
+title = "Market Data"
+
+[logging]
+level = "info"
+file_enabled = true
+file_path = "logs/app.log"
+console_enabled = true

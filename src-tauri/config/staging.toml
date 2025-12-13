@@ -1,0 +1,28 @@
+# Staging Configuration
+# This file overrides default.toml settings for staging environment
+# Set APP_ENV=staging or RUN_MODE=staging to use this configuration
+
+[app]
+environment = "staging"
+debug = false
+
+[databento]
+timeout_secs = 45
+max_reconnect_attempts = 7
+
+[websocket]
+timeout_secs = 45
+use_tls = true
+
+[ui]
+update_interval_ms = 40
+max_display_records = 2000
+
+[ui.window]
+title = "Market Data - Staging"
+
+[logging]
+level = "info"
+file_enabled = true
+file_path = "logs/staging.log"
+console_enabled = true
