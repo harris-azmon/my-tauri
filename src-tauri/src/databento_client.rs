@@ -1,4 +1,5 @@
 use crate::buffer_state::SharedBufferState;
+use crate::get_config;
 use databento::dbn::{Mbp1Msg, SType, Schema, TradeMsg};
 use databento::live::Subscription;
 use databento::LiveClient;
@@ -28,11 +29,23 @@ pub async fn connect_and_stream(
     ack_channel: Channel<SubscriptionAck>,
     subscription_rx: watch::Receiver<Vec<String>>,
 ) {
-    let key = std::env::var("DATABENTO_API_KEY").unwrap_or_else(|_| "".to_string());
-    if key.is_empty() {
-        eprintln!("DATABENTO_API_KEY not set in environment.");
-        return;
-    }
+    // Get configuration
+    let config = get_config();
+    
+    // Get API key from config (which checks env var first)
+    let key = match config.get_databento_api_key() {
+        Some(k) if !k.is_empty() => k,
+        _ => {
+            eprintln!("DATABENTO_API_KEY not set in environment or configuration.");
+            eprintln!("Please set DATABENTO_API_KEY environment variable or configure it in config files.");
+            return;
+        }
+    };
+
+    println!("Connecting to Databento with dataset: {}", config.databento.dataset);
+    println!("Using schema: {}", config.databento.schema);
+    println!("Connection timeout: {} seconds", config.databento.timeout_secs);
+    println!("Auto-reconnect: {}", config.databento.auto_reconnect);
 
     let mut client = match LiveClient::builder()
         .key(&key)
