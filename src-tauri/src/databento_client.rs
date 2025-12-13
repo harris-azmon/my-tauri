@@ -23,16 +23,29 @@ pub mod spiderrock {
 use spiderrock::stock_book_quote::TickerKey;
 use spiderrock::StockBookQuote;
 
+use sqlx::sqlite::SqlitePool;
+use std::path::PathBuf;
+
 pub async fn connect_and_stream(
     buffer: SharedBufferState,
     ack_channel: Channel<SubscriptionAck>,
     subscription_rx: watch::Receiver<Vec<String>>,
+    db_path: PathBuf,
 ) {
     let key = std::env::var("DATABENTO_API_KEY").unwrap_or_else(|_| "".to_string());
     if key.is_empty() {
         eprintln!("DATABENTO_API_KEY not set in environment.");
         return;
     }
+
+    let db_url = format!("sqlite:{}", db_path.to_string_lossy());
+    let pool = match SqlitePool::connect(&db_url).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("Failed to connect to DB at {}: {}", db_url, e);
+            return;
+        }
+    };
 
     let mut client = match LiveClient::builder()
         .key(&key)
@@ -103,6 +116,16 @@ pub async fn connect_and_stream(
                         def.hd.instrument_id, symbol
                     );
                     instrument_map.insert(def.hd.instrument_id, def.clone());
+
+                    // Persist to DB
+                    let blob = serde_json::to_vec(&def).ok();
+                    let _ = sqlx::query("INSERT OR IGNORE INTO instrument_defs (instrument_id, symbol, definition_blob) VALUES (?, ?, ?)")
+                        .bind(def.hd.instrument_id as i64)
+                        .bind(&symbol)
+                        .bind(blob)
+                        .execute(&pool)
+                        .await
+                        .map_err(|e| eprintln!("DB Insert Error: {}", e));
                 } else if let Some(mbp) = rec.get::<Mbp1Msg>() {
                     let ticker = if let Some(def) = instrument_map.get(&mbp.hd.instrument_id) {
                         def.raw_symbol

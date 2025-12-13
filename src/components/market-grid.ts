@@ -95,6 +95,16 @@ export class MarketGrid extends LitElement {
       const customEvent = e as CustomEvent;
       this.handleTickersChanged(customEvent);
     });
+
+    // Listen for sync stats
+    const { listen } = await import('@tauri-apps/api/event');
+    await listen('sync-stats', (event: any) => {
+      const stats = event.payload;
+      message(`Received: ${stats.received}\nAdded to DB: ${stats.added}`, {
+        title: 'Sync Complete',
+        kind: 'info'
+      });
+    });
   }
 
   initVTable() {
@@ -262,6 +272,19 @@ export class MarketGrid extends LitElement {
     }
   }
 
+  private async handleSyncSymbols() {
+    try {
+      await invoke('update_subscriptions', { tickers: ["ALL_SYMBOLS"] });
+      await message('Sent request for all symbols.', { title: 'Sync Started', kind: 'info' });
+      // NOTE: The mock server acts by replacing the subscription. After sync, 
+      // the user might need to click "Connect" again or re-subscribe to their list.
+      // Or we can just let it stream definitions.
+    } catch (err) {
+      console.warn('Failed to sync symbols:', err);
+      await message(`Failed to sync: ${err}`, { title: 'Error', kind: 'error' });
+    }
+  }
+
   render() {
     return html`
       ${this.unsupportedTickers.length
@@ -280,6 +303,13 @@ export class MarketGrid extends LitElement {
           placeholder="WebSocket URL (e.g., ws://localhost:8765)"
         />
         <button @click=${this.toggleConnection}>${this.isStreaming ? 'Disconnect' : 'Connect'}</button>
+        <button
+            @click=${this.handleSyncSymbols}
+            ?disabled=${!this.isStreaming}
+            title="Request all symbols from server"
+        >
+            Sync Symbols
+        </button>
       </div>
       <div id="grid-container"></div>
     `;

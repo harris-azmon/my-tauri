@@ -1,8 +1,11 @@
 use crate::buffer_state::SharedBufferState;
 use crate::databento_client::SubscriptionAck;
+use databento::dbn::InstrumentDefMsg;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message;
-use tauri::ipc::Channel;
+use sqlx::sqlite::SqlitePool;
+use std::path::PathBuf;
+use tauri::{ipc::Channel, AppHandle, Emitter};
 use tokio::sync::watch;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message as WsMessage};
 use url::Url;
@@ -12,19 +15,53 @@ pub mod spiderrock {
 }
 use spiderrock::StockBookQuote;
 
-// Reuse PeekTicker if needed for parsing legacy stream,
-// but based on server.py, it sends: b"\r\nP" + len_str + proto_bytes
-// The server.py sends StockBookQuote directly.
-// We need to parse this framing.
+#[derive(Clone, serde::Serialize)]
+struct SyncStats {
+    received: usize,
+    added: usize,
+}
 
 pub async fn connect_and_stream(
+    app_handle: AppHandle,
     url_str: String,
     buffer: SharedBufferState,
     ack_channel: Channel<SubscriptionAck>,
     subscription_rx: watch::Receiver<Vec<String>>,
     mut shutdown_rx: watch::Receiver<bool>,
+    db_path: PathBuf,
 ) {
     let url = Url::parse(&url_str).expect("Invalid WebSocket URL");
+
+    let conn_str = format!("sqlite:{}?mode=rwc", db_path.to_str().unwrap());
+    let pool = match sqlx::sqlite::SqlitePool::connect(&conn_str).await {
+        Ok(p) => {
+            println!("MockClient: Connected to DB at {}", conn_str);
+            // Ensure table exists manually, as plugin migration might have missed or path differs?
+            let schema = "CREATE TABLE IF NOT EXISTS instrument_defs (
+                instrument_id INTEGER PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                definition_blob BLOB
+            );";
+            if let Err(e) = sqlx::query(schema).execute(&p).await {
+                eprintln!("MockClient: Failed to ensure schema: {}", e);
+            }
+            Some(p)
+        }
+        Err(e) => {
+            println!(
+                "MockClient: CRITICAL ERROR - Failed to connect to DB at {}: {}",
+                conn_str, e
+            );
+            None
+        }
+    };
+    // Share pool with frame handler? Frame handler is currently a sync function called in loop.
+    // It can't await. We might need to spawn or block.
+    // For mock client, we can perhaps just spawn a "persist" task or make handle_binary_frame async?
+    // Making it async is easier.
+
+    let mut total_received = 0;
+    let mut total_added = 0;
 
     loop {
         // Check for shutdown signal before connecting
@@ -46,14 +83,8 @@ pub async fn connect_and_stream(
                 }
 
                 let mut updates_rx = subscription_rx.clone();
-                let mut write = write; // Move into task? No, we need split.
-                                       // We can spawn a writer task or just ignore updates for now for simplicity of mock.
-                                       // Let's spawn a writer task.
+                let mut write = write;
 
-                // We need to wrap write in Arc/Mutex or just spawn a task that takes it?
-                // Split gives us WriteHalf.
-
-                // Simplified Writer Task
                 let write_task = tokio::spawn(async move {
                     while updates_rx.changed().await.is_ok() {
                         let latest = updates_rx.borrow().clone();
@@ -64,12 +95,16 @@ pub async fn connect_and_stream(
                     }
                 });
 
+                let pool_for_handler = pool.clone();
+
                 loop {
                     tokio::select! {
                         Some(msg) = read.next() => {
                             match msg {
                                 Ok(WsMessage::Binary(data)) => {
-                                    handle_binary_frame(&data, &buffer);
+                                    let (rec, add) = handle_binary_frame(&data, &buffer, &pool_for_handler).await;
+                                    total_received += rec;
+                                    total_added += add;
                                 }
                                 Ok(WsMessage::Text(text)) => {
                                     // Handle Ack from python server
@@ -94,6 +129,16 @@ pub async fn connect_and_stream(
                                                     .unwrap_or_default(),
                                             };
                                             let _ = ack_channel.send(ack);
+
+                                            // If we accumulated stats, emit them now (assuming ACK marks end of batch)
+                                            if total_received > 0 {
+                                                let _ = app_handle.emit("sync-stats", SyncStats {
+                                                    received: total_received,
+                                                    added: total_added,
+                                                });
+                                                total_received = 0;
+                                                total_added = 0;
+                                            }
                                         }
                                     }
                                 }
@@ -106,7 +151,7 @@ pub async fn connect_and_stream(
                             if *shutdown_rx.borrow() {
                                 println!("MockClient: Shutdown signal received, closing connection");
                                 write_task.abort();
-                                return; // Exit the entire function, breaking all loops
+                                return;
                             }
                         }
                     }
@@ -134,15 +179,24 @@ async fn send_subscription(
         .await
 }
 
-fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
+async fn handle_binary_frame(
+    data: &[u8],
+    buffer: &SharedBufferState,
+    pool: &Option<SqlitePool>,
+) -> (usize, usize) {
     let mut cursor = 0;
+    let mut received = 0;
+    let mut added = 0;
+
     while cursor < data.len() {
         if data.len() - cursor < 14 {
             break;
         }
 
-        // framing: \r\nP + 11 bytes len
-        if &data[cursor..cursor + 3] != b"\r\nP" {
+        let magic = &data[cursor..cursor + 3];
+
+        // framing: \r\nP (Proto) or \r\nD (DBN) + 11 bytes len
+        if magic != b"\r\nP" && magic != b"\r\nD" {
             cursor += 1;
             continue;
         }
@@ -163,19 +217,59 @@ fn handle_binary_frame(data: &[u8], buffer: &SharedBufferState) {
             break;
         }
 
-        let proto_bytes = &data[msg_start..msg_end];
+        let payload = &data[msg_start..msg_end];
 
-        // Verify it decodes to StockBookQuote
-        if let Ok(quote) = StockBookQuote::decode(proto_bytes) {
-            // It matches!
-            // Store raw bytes as requested (State Passthrough for Mock)
-            // But wait, our buffer uses KEY -> Bytes.
-            // We need to extract the key from the quote.
-            if let Some(tk) = quote.ticker_key {
-                buffer.update(tk.ticker, proto_bytes.to_vec());
+        if magic == b"\r\nP" {
+            // Proto
+            if let Ok(quote) = StockBookQuote::decode(payload) {
+                if let Some(tk) = quote.ticker_key {
+                    buffer.update(tk.ticker, payload.to_vec());
+                }
+            }
+        } else if magic == b"\r\nD" {
+            // DBN
+            let expected_size = std::mem::size_of::<InstrumentDefMsg>();
+            if payload.len() >= expected_size {
+                let def_ptr = payload.as_ptr() as *const InstrumentDefMsg;
+                let def = unsafe { std::ptr::read_unaligned(def_ptr) };
+
+                // Extract symbol
+                let symbol: String = def
+                    .raw_symbol
+                    .iter()
+                    .take_while(|&&c| c != 0)
+                    .map(|&c| c as u8 as char)
+                    .collect();
+                println!(
+                    "MockClient: Received definition for {} ({})",
+                    def.hd.instrument_id, symbol
+                );
+
+                received += 1;
+
+                // Persist
+                if let Some(p) = pool {
+                    let blob = serde_json::to_vec(&def).ok();
+                    let result = sqlx::query("INSERT OR IGNORE INTO instrument_defs (instrument_id, symbol, definition_blob) VALUES (?, ?, ?)")
+                        .bind(def.hd.instrument_id as i64)
+                        .bind(&symbol)
+                        .bind(blob)
+                        .execute(p)
+                        .await;
+
+                    match result {
+                        Ok(r) => {
+                            if r.rows_affected() > 0 {
+                                added += 1;
+                            }
+                        }
+                        Err(e) => eprintln!("DB Insert Error: {}", e),
+                    }
+                }
             }
         }
 
         cursor = msg_end;
     }
+    (received, added)
 }

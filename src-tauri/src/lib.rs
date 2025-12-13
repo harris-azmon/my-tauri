@@ -23,8 +23,7 @@ struct RandomPayload {
 static SUBSCRIPTION_SENDER: Lazy<Mutex<Option<watch::Sender<Vec<String>>>>> =
     Lazy::new(|| Mutex::new(None));
 
-static SHUTDOWN_SENDER: Lazy<Mutex<Option<watch::Sender<bool>>>> =
-    Lazy::new(|| Mutex::new(None));
+static SHUTDOWN_SENDER: Lazy<Mutex<Option<watch::Sender<bool>>>> = Lazy::new(|| Mutex::new(None));
 
 fn set_subscription_sender(sender: watch::Sender<Vec<String>>) {
     if let Ok(mut guard) = SUBSCRIPTION_SENDER.lock() {
@@ -121,6 +120,7 @@ fn start_random_updates(channel: Channel<RandomPayload>) {
 
 #[tauri::command]
 async fn start_databento(
+    app_handle: tauri::AppHandle,
     data_channel: Channel<Vec<Vec<u8>>>,
     ack_channel: Channel<SubscriptionAck>,
     url: String,
@@ -136,15 +136,20 @@ async fn start_databento(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     set_shutdown_sender(shutdown_tx);
 
+    let app_data_dir = app_handle.path().app_data_dir().unwrap();
+    let db_path = app_data_dir.join("instruments.db");
+
     // Spawn Network Thread
     if url.starts_with("ws://") || url.starts_with("wss://") {
         println!("Using Mock Client for {}", url);
         tokio::spawn(mock_client::connect_and_stream(
+            app_handle,
             url,
             buf_for_net,
             ack_channel,
             sub_rx.clone(),
             shutdown_rx.clone(),
+            db_path,
         ));
     } else {
         println!("Using Databento Client");
@@ -152,6 +157,7 @@ async fn start_databento(
             buf_for_net,
             ack_channel,
             sub_rx.clone(),
+            db_path,
         ));
     }
 
@@ -180,18 +186,101 @@ async fn start_databento(
     });
 }
 
+use tauri::Manager;
+use tauri_plugin_sql::{Migration, MigrationKind};
+
+#[tauri::command]
+async fn search_symbols(
+    query: String,
+    app_handle: tauri::AppHandle,
+) -> Result<Vec<String>, String> {
+    // We can use the plugin-sql from backend or just open our own connection.
+    // Since we are invalidating the requirement to use plugin on frontend for *writing* (we write in backend),
+    // but we use plugin on backend for *migrations*.
+    // For reading (autocomplete), we can use plugin on frontend OR this command.
+    // The user said "use the db for the autocomplete".
+    // I can implement this command using sqlx.
+
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?;
+    let db_path = app_data_dir.join("instruments.db");
+
+    let path_str = db_path.to_str().unwrap();
+    let conn_str = format!("sqlite:{}?mode=rwc", path_str);
+    let pool = sqlx::sqlite::SqlitePool::connect(&conn_str)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let rows = if query.trim().is_empty() {
+        sqlx::query_as("SELECT symbol FROM instrument_defs LIMIT 50")
+            .fetch_all(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        let pattern = format!("%{}%", query.to_uppercase());
+        sqlx::query_as("SELECT symbol FROM instrument_defs WHERE symbol LIKE ? LIMIT 10")
+            .bind(pattern)
+            .fetch_all(&pool)
+            .await
+            .map_err(|e| e.to_string())?
+    };
+
+    Ok(rows.into_iter().map(|(s,)| s).collect())
+}
+
+#[tauri::command]
+async fn clear_instruments(app_handle: tauri::AppHandle) -> Result<(), String> {
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?;
+    let db_path = app_data_dir.join("instruments.db");
+    let conn_str = format!("sqlite:{}?mode=rwc", db_path.to_str().unwrap());
+
+    let pool = sqlx::sqlite::SqlitePool::connect(&conn_str)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    sqlx::query("DELETE FROM instrument_defs")
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let migrations = vec![Migration {
+        version: 1,
+        description: "create_instrument_defs",
+        sql: "CREATE TABLE IF NOT EXISTS instrument_defs (
+                instrument_id INTEGER PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                definition_blob BLOB
+            );",
+        kind: MigrationKind::Up,
+    }];
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_sql::Builder::default()
+                .add_migrations("sqlite:instruments.db", migrations)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             greet,
             get_records,
             start_random_updates,
             start_databento,
             stop_databento,
-            update_subscriptions
+            update_subscriptions,
+            search_symbols,
+            clear_instruments
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

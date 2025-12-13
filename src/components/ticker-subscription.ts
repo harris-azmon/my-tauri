@@ -1,59 +1,66 @@
 import { LitElement, html, css } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
+import { invoke } from '@tauri-apps/api/core';
 
 @customElement('ticker-subscription')
 export class TickerSubscription extends LitElement {
     @property({ type: Array })
-    subscribedTickers: string[] = ['AAPL', 'GOOG', 'MSFT', 'TSLA', 'AMZN'];
+    subscribedTickers: string[] = [];
 
     @property({ type: String })
     inputValue: string = '';
 
+    @state()
+    suggestions: string[] = [];
+
+    @state()
+    dbSymbols: string[] = [];
+
+    private searchTimeout?: number;
     private availableTickers = ['AAPL', 'GOOG', 'MSFT', 'TSLA', 'AMZN', 'NVDA', 'META', 'NFLX', 'UBER', 'AMD'];
 
     static styles = css`
         :host {
             display: block;
-            padding: 10px;
+            padding: 20px;
             background-color: #2d2d2d;
-            border-bottom: 1px solid #3d3d3d;
-            color: #e0e0e0;
+            border-radius: 8px;
+            font-family: 'Inter', sans-serif;
         }
 
         .subscription-container {
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 15px;
         }
 
         .input-section {
             display: flex;
-            gap: 8px;
+            gap: 10px;
             align-items: center;
         }
 
         input {
-            flex: 1;
-            padding: 8px;
-            background-color: #1e1e1e;
-            border: 1px solid #3d3d3d;
-            color: #fff;
+            padding: 10px;
             border-radius: 4px;
+            border: 1px solid #3d3d3d;
+            background-color: #1e1e1e;
+            color: #ffffff;
             font-size: 14px;
+            flex-grow: 1;
+            outline: none;
         }
 
         input:focus {
-            outline: none;
-            border-color: #007acc;
-            box-shadow: 0 0 0 2px rgba(0, 122, 204, 0.2);
+            border-color: #4a9eff;
         }
 
         button {
-            padding: 8px 16px;
-            background-color: #007acc;
-            color: white;
-            border: none;
+            padding: 10px 20px;
             border-radius: 4px;
+            border: none;
+            background-color: #4CAF50;
+            color: white;
             cursor: pointer;
             font-size: 14px;
             font-weight: 500;
@@ -61,79 +68,63 @@ export class TickerSubscription extends LitElement {
         }
 
         button:hover {
-            background-color: #005999;
+            background-color: #45a049;
         }
 
-        button:active {
-            background-color: #003d66;
-        }
-
-        .tickers-section {
+        .current-tickers {
             display: flex;
             flex-wrap: wrap;
             gap: 8px;
             align-items: center;
         }
 
-        .ticker-label {
+        .ticker-tag {
+            background-color: #3d3d3d;
+            padding: 5px 10px;
+            border-radius: 4px;
             font-size: 12px;
             font-weight: 600;
-            text-transform: uppercase;
-            color: #888;
-            margin-right: 4px;
-        }
-
-        .ticker-tag {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 12px;
-            background-color: #1e1e1e;
-            border: 1px solid #007acc;
-            border-radius: 20px;
-            font-size: 13px;
-            font-weight: 500;
-            color: #00d4ff;
-            transition: all 0.2s;
-        }
-
-        .ticker-tag:hover {
-            background-color: #007acc;
-            color: white;
-            border-color: #005999;
-        }
-
-        .ticker-tag .remove-btn {
-            background: none;
-            border: none;
-            color: inherit;
-            cursor: pointer;
-            font-size: 16px;
-            padding: 0;
             display: flex;
             align-items: center;
-            justify-content: center;
-            width: 16px;
-            height: 16px;
-            transition: transform 0.2s;
+            gap: 5px;
         }
 
-        .ticker-tag .remove-btn:hover {
-            transform: scale(1.2);
+        .ticker-label {
+            color: #888;
+            font-size: 12px;
+            text-transform: uppercase;
+            margin-right: 10px;
+        }
+
+        .remove-btn {
+            cursor: pointer;
+            color: #ff4444;
+            font-weight: bold;
+            padding: 0 4px;
+        }
+
+        .remove-btn:hover {
+            color: #ff0000;
+        }
+
+        .empty-state {
+            font-style: italic;
+            color: #666;
+            font-size: 13px;
         }
 
         .suggestions {
             display: flex;
             flex-wrap: wrap;
-            gap: 6px;
-            margin-top: 8px;
+            gap: 8px;
+            margin-top: 5px;
         }
 
         .suggestion-btn {
-            padding: 4px 10px;
             background-color: #1e1e1e;
+            color: #aaa;
             border: 1px solid #3d3d3d;
-            color: #888;
+            padding: 4px 8px;
             border-radius: 4px;
             cursor: pointer;
             font-size: 12px;
@@ -141,47 +132,105 @@ export class TickerSubscription extends LitElement {
         }
 
         .suggestion-btn:hover {
-            border-color: #007acc;
-            color: #00d4ff;
+            background-color: #4CAF50;
+            color: white;
+            border-color: #4CAF50;
         }
 
-        .suggestion-btn.subscribed {
-            opacity: 0.5;
-            cursor: not-allowed;
+        .db-list {
+            margin-top: 15px;
+            border-top: 1px solid #3d3d3d;
+            padding-top: 10px;
         }
 
-        .empty-state {
-            color: #666;
+        .db-list h4 {
+            margin: 0 0 10px 0;
             font-size: 13px;
-            font-style: italic;
+            color: #888;
+        }
+
+        .db-list ul {
+            list-style-type: disc;
+            margin: 0;
+            padding-left: 20px;
+            color: #ccc;
+            font-size: 13px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+
+        .db-list li {
+            margin-bottom: 4px;
         }
     `;
 
-    private handleAddTicker() {
-        const ticker = this.inputValue.trim().toUpperCase();
-        
-        if (!ticker) {
-            return;
-        }
+    async firstUpdated() {
+        await this.fetchDbSymbols();
 
-        if (this.subscribedTickers.includes(ticker)) {
-            alert(`${ticker} is already subscribed`);
-            return;
-        }
-
-        this.subscribedTickers = [...this.subscribedTickers, ticker];
-        this.inputValue = '';
-        this.dispatchTickersChanged();
+        // Listen for sync-stats to refresh list
+        const { listen } = await import('@tauri-apps/api/event');
+        await listen('sync-stats', () => {
+            this.fetchDbSymbols();
+        });
     }
 
-    private handleRemoveTicker(ticker: string) {
-        this.subscribedTickers = this.subscribedTickers.filter(t => t !== ticker);
-        this.dispatchTickersChanged();
+    async fetchDbSymbols() {
+        try {
+            this.dbSymbols = await invoke<string[]>('search_symbols', { query: '' });
+        } catch (err) {
+            console.error("Failed to fetch symbols", err);
+        }
+    }
+
+    private handleAddTicker() {
+        if (this.inputValue) {
+            const ticker = this.inputValue.toUpperCase();
+            if (!this.subscribedTickers.includes(ticker)) {
+                this.dispatchAddTicker(ticker);
+                this.inputValue = '';
+                this.suggestions = [];
+            }
+        }
+    }
+
+    private removeTicker(ticker: string) {
+        if (this.subscribedTickers.includes(ticker)) {
+            this.subscribedTickers = this.subscribedTickers.filter(t => t !== ticker);
+            this.dispatchTickersChanged();
+        }
+    }
+
+    private dispatchAddTicker(ticker: string) {
+        if (!this.subscribedTickers.includes(ticker)) {
+            this.subscribedTickers = [...this.subscribedTickers, ticker];
+            this.dispatchTickersChanged();
+        }
+    }
+
+    private handleInput(e: any) {
+        this.inputValue = e.target.value;
+        if (this.searchTimeout) {
+            window.clearTimeout(this.searchTimeout);
+        }
+
+        this.searchTimeout = window.setTimeout(async () => {
+            if (!this.inputValue.trim()) {
+                this.suggestions = [];
+                return;
+            }
+            try {
+                const results = await invoke<string[]>('search_symbols', { query: this.inputValue });
+                this.suggestions = results.filter(s => !this.subscribedTickers.includes(s));
+            } catch (err) {
+                console.error("Search failed", err);
+            }
+        }, 300);
     }
 
     private handleSuggestionClick(ticker: string) {
         if (!this.subscribedTickers.includes(ticker)) {
             this.subscribedTickers = [...this.subscribedTickers, ticker];
+            this.suggestions = this.suggestions.filter(s => s !== ticker);
             this.dispatchTickersChanged();
         }
     }
@@ -204,8 +253,17 @@ export class TickerSubscription extends LitElement {
         return this.availableTickers.filter(t => !this.subscribedTickers.includes(t));
     }
 
+    async handleClearDb() {
+        try {
+            await invoke('clear_instruments');
+            this.dbSymbols = [];
+        } catch (err) {
+            console.error("Failed to clear DB", err);
+        }
+    }
+
     render() {
-        const suggestions = this.getAvailableSuggestions();
+        const quickAddSuggestions = this.getAvailableSuggestions();
 
         return html`
             <div class="subscription-container">
@@ -214,35 +272,29 @@ export class TickerSubscription extends LitElement {
                         type="text"
                         placeholder="Enter ticker symbol (e.g., AAPL)"
                         .value="${this.inputValue}"
-                        @input="${(e: any) => this.inputValue = e.target.value}"
+                        @input="${this.handleInput}"
                         @keypress="${this.handleKeyPress}"
                     />
                     <button @click="${this.handleAddTicker}">Add Ticker</button>
                 </div>
 
-                <div class="tickers-section">
+                <div class="current-tickers">
                     <span class="ticker-label">Subscribed:</span>
-                    ${this.subscribedTickers.length > 0 
-                        ? this.subscribedTickers.map(ticker => html`
+                    ${this.subscribedTickers.length > 0
+                ? this.subscribedTickers.map(ticker => html`
                             <div class="ticker-tag">
                                 ${ticker}
-                                <button 
-                                    class="remove-btn"
-                                    @click="${() => this.handleRemoveTicker(ticker)}"
-                                    title="Remove ${ticker}"
-                                >
-                                    ×
-                                </button>
+                                <span class="remove-btn" @click="${() => this.removeTicker(ticker)}">&times;</span>
                             </div>
                         `)
-                        : html`<span class="empty-state">No tickers subscribed</span>`
-                    }
+                : html`<span class="empty-state">No tickers subscribed</span>`
+            }
                 </div>
 
-                ${suggestions.length > 0 ? html`
+                ${this.suggestions.length > 0 ? html`
                     <div class="suggestions">
-                        <span class="ticker-label">Quick Add:</span>
-                        ${suggestions.map(ticker => html`
+                        <span class="ticker-label">Search Suggestions:</span>
+                        ${this.suggestions.map(ticker => html`
                             <button 
                                 class="suggestion-btn"
                                 @click="${() => this.handleSuggestionClick(ticker)}"
@@ -252,6 +304,33 @@ export class TickerSubscription extends LitElement {
                         `)}
                     </div>
                 ` : ''}
+
+                ${quickAddSuggestions.length > 0 && this.suggestions.length === 0 && !this.inputValue.trim() ? html`
+                    <div class="suggestions">
+                        <span class="ticker-label">Quick Add:</span>
+                        ${quickAddSuggestions.map(ticker => html`
+                            <button 
+                                class="suggestion-btn"
+                                @click="${() => this.handleSuggestionClick(ticker)}"
+                            >
+                                + ${ticker}
+                            </button>
+                        `)}
+                    </div>
+                ` : ''}
+
+                <div class="db-list">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+                        <h4>Available in DB (${this.dbSymbols.length}):</h4>
+                        <button class="suggestion-btn" style="background-color: #d32f2f; color: white; border-color: #b71c1c;" @click="${this.handleClearDb}">Clear DB</button>
+                    </div>
+                    <ul>
+                        ${this.dbSymbols.length > 0
+                ? this.dbSymbols.map(s => html`<li>${s}</li>`)
+                : html`<li>No symbols found. Sync to populate.</li>`
+            }
+                    </ul>
+                </div>
             </div>
         `;
     }
