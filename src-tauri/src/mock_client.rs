@@ -22,10 +22,17 @@ pub async fn connect_and_stream(
     buffer: SharedBufferState,
     ack_channel: Channel<SubscriptionAck>,
     subscription_rx: watch::Receiver<Vec<String>>,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let url = Url::parse(&url_str).expect("Invalid WebSocket URL");
 
     loop {
+        // Check for shutdown signal before connecting
+        if *shutdown_rx.borrow() {
+            println!("MockClient: Shutdown signal received, exiting");
+            break;
+        }
+
         println!("MockClient: Connecting to {}...", url);
         match connect_async(url.to_string()).await {
             Ok((ws_stream, _)) => {
@@ -57,40 +64,51 @@ pub async fn connect_and_stream(
                     }
                 });
 
-                while let Some(msg) = read.next().await {
-                    match msg {
-                        Ok(WsMessage::Binary(data)) => {
-                            handle_binary_frame(&data, &buffer);
-                        }
-                        Ok(WsMessage::Text(text)) => {
-                            // Handle Ack from python server
-                            if let Ok(ack_value) = serde_json::from_str::<serde_json::Value>(&text)
-                            {
-                                if ack_value.get("type")
-                                    == Some(&serde_json::Value::String("subscription_ack".into()))
-                                {
-                                    let ack = SubscriptionAck {
-                                        type_: "subscription_ack".into(),
-                                        accepted: ack_value
-                                            .get("accepted")
-                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
-                                            .unwrap_or_default(),
-                                        rejected: ack_value
-                                            .get("rejected")
-                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
-                                            .unwrap_or_default(),
-                                        active: ack_value
-                                            .get("active")
-                                            .and_then(|v| serde_json::from_value(v.clone()).ok())
-                                            .unwrap_or_default(),
-                                    };
-                                    let _ = ack_channel.send(ack);
+                loop {
+                    tokio::select! {
+                        Some(msg) = read.next() => {
+                            match msg {
+                                Ok(WsMessage::Binary(data)) => {
+                                    handle_binary_frame(&data, &buffer);
                                 }
+                                Ok(WsMessage::Text(text)) => {
+                                    // Handle Ack from python server
+                                    if let Ok(ack_value) = serde_json::from_str::<serde_json::Value>(&text)
+                                    {
+                                        if ack_value.get("type")
+                                            == Some(&serde_json::Value::String("subscription_ack".into()))
+                                        {
+                                            let ack = SubscriptionAck {
+                                                type_: "subscription_ack".into(),
+                                                accepted: ack_value
+                                                    .get("accepted")
+                                                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                                    .unwrap_or_default(),
+                                                rejected: ack_value
+                                                    .get("rejected")
+                                                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                                    .unwrap_or_default(),
+                                                active: ack_value
+                                                    .get("active")
+                                                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                                                    .unwrap_or_default(),
+                                            };
+                                            let _ = ack_channel.send(ack);
+                                        }
+                                    }
+                                }
+                                Ok(WsMessage::Close(_)) => break,
+                                Err(_) => break,
+                                _ => {}
                             }
                         }
-                        Ok(WsMessage::Close(_)) => break,
-                        Err(_) => break,
-                        _ => {}
+                        _ = shutdown_rx.changed() => {
+                            if *shutdown_rx.borrow() {
+                                println!("MockClient: Shutdown signal received, closing connection");
+                                write_task.abort();
+                                return; // Exit the entire function, breaking all loops
+                            }
+                        }
                     }
                 }
                 write_task.abort();

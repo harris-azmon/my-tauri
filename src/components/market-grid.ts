@@ -2,6 +2,7 @@ import { LitElement, html, css, PropertyValues } from 'lit';
 import { customElement, query } from 'lit/decorators.js';
 import * as VTable from '@visactor/vtable';
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { ask, message } from '@tauri-apps/plugin-dialog';
 import { spiderrock } from '../generated/spiderrock';
 import './ticker-subscription';
 
@@ -113,14 +114,52 @@ export class MarketGrid extends LitElement {
 
   async toggleConnection() {
     if (this.isStreaming) {
-      this.teardownConnection();
+      // Ask for confirmation before disconnecting
+      const confirmed = await ask('Are you sure you want to disconnect from the server?', {
+        title: 'Confirm Disconnect',
+        kind: 'warning'
+      });
+
+      if (confirmed) {
+        await this.teardownConnection();
+        await message('Disconnected from server', {
+          title: 'Disconnected',
+          kind: 'info'
+        });
+      }
       return;
     }
 
-    await this.startDataStream();
+    // Ask for confirmation before connecting
+    const confirmed = await ask(`Connect to ${this.url}?`, {
+      title: 'Confirm Connection',
+      kind: 'info'
+    });
+
+    if (confirmed) {
+      try {
+        await this.startDataStream();
+        await message('Successfully connected to server!', {
+          title: 'Connected',
+          kind: 'info'
+        });
+      } catch (error) {
+        await message(`Failed to connect: ${error}`, {
+          title: 'Connection Error',
+          kind: 'error'
+        });
+      }
+    }
   }
 
-  teardownConnection() {
+  async teardownConnection() {
+    // Tell the backend to stop
+    try {
+      await invoke('stop_databento');
+    } catch (err) {
+      console.warn('Failed to stop databento:', err);
+    }
+
     this.dataChannel = undefined;
     this.ackChannel = undefined;
     this.marketMap.clear();

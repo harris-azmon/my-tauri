@@ -23,8 +23,17 @@ struct RandomPayload {
 static SUBSCRIPTION_SENDER: Lazy<Mutex<Option<watch::Sender<Vec<String>>>>> =
     Lazy::new(|| Mutex::new(None));
 
+static SHUTDOWN_SENDER: Lazy<Mutex<Option<watch::Sender<bool>>>> =
+    Lazy::new(|| Mutex::new(None));
+
 fn set_subscription_sender(sender: watch::Sender<Vec<String>>) {
     if let Ok(mut guard) = SUBSCRIPTION_SENDER.lock() {
+        *guard = Some(sender);
+    }
+}
+
+fn set_shutdown_sender(sender: watch::Sender<bool>) {
+    if let Ok(mut guard) = SHUTDOWN_SENDER.lock() {
         *guard = Some(sender);
     }
 }
@@ -50,6 +59,23 @@ fn update_subscriptions(tickers: Vec<String>) -> Result<(), String> {
     with_subscription_sender(|sender| sender.send(normalized.clone()))
         .ok_or_else(|| "No active connection".to_string())?
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_databento() -> Result<(), String> {
+    // Signal shutdown to all background tasks
+    if let Ok(mut guard) = SHUTDOWN_SENDER.lock() {
+        if let Some(sender) = guard.take() {
+            let _ = sender.send(true);
+        }
+    }
+
+    // Clear subscription sender
+    if let Ok(mut guard) = SUBSCRIPTION_SENDER.lock() {
+        *guard = None;
+    }
+
+    Ok(())
 }
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -107,6 +133,9 @@ async fn start_databento(
     let (sub_tx, sub_rx) = watch::channel(initial_tickers);
     set_subscription_sender(sub_tx.clone());
 
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    set_shutdown_sender(shutdown_tx);
+
     // Spawn Network Thread
     if url.starts_with("ws://") || url.starts_with("wss://") {
         println!("Using Mock Client for {}", url);
@@ -115,6 +144,7 @@ async fn start_databento(
             buf_for_net,
             ack_channel,
             sub_rx.clone(),
+            shutdown_rx.clone(),
         ));
     } else {
         println!("Using Databento Client");
@@ -126,14 +156,24 @@ async fn start_databento(
     }
 
     // Spawn UI Throttler Thread (33ms = ~30 FPS)
+    let mut shutdown_rx_throttler = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(33));
         loop {
-            interval.tick().await;
-            let batch = buf_for_ui.drain();
-            if !batch.is_empty() {
-                if data_channel.send(batch).is_err() {
-                    break; // Channel closed
+            tokio::select! {
+                _ = interval.tick() => {
+                    let batch = buf_for_ui.drain();
+                    if !batch.is_empty() {
+                        if data_channel.send(batch).is_err() {
+                            break; // Channel closed
+                        }
+                    }
+                }
+                _ = shutdown_rx_throttler.changed() => {
+                    if *shutdown_rx_throttler.borrow() {
+                        println!("Shutdown signal received, stopping UI throttler");
+                        break;
+                    }
                 }
             }
         }
@@ -144,11 +184,13 @@ async fn start_databento(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             greet,
             get_records,
             start_random_updates,
             start_databento,
+            stop_databento,
             update_subscriptions
         ])
         .run(tauri::generate_context!())
