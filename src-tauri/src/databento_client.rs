@@ -1,5 +1,5 @@
 use crate::buffer_state::SharedBufferState;
-use databento::dbn::{Mbp1Msg, SType, Schema, TradeMsg};
+use databento::dbn::{InstrumentDefMsg, Mbp1Msg, SType, Schema, TradeMsg};
 use databento::live::Subscription;
 use databento::LiveClient;
 use prost::Message;
@@ -51,6 +51,7 @@ pub async fn connect_and_stream(
     println!("Connected to Databento.");
 
     let mut book_state: HashMap<String, StockBookQuote> = HashMap::new();
+    let mut instrument_map: HashMap<u32, InstrumentDefMsg> = HashMap::new();
 
     let initial_tickers = subscription_rx.borrow().clone();
     if !initial_tickers.is_empty() {
@@ -90,8 +91,28 @@ pub async fn connect_and_stream(
                 let mut updated_quote: Option<StockBookQuote> = None;
                 let mut ticker_str = String::new();
 
-                if let Some(mbp) = rec.get::<Mbp1Msg>() {
-                    let ticker = format!("{}", mbp.hd.instrument_id);
+                if let Some(def) = rec.get::<InstrumentDefMsg>() {
+                    let symbol: String = def
+                        .raw_symbol
+                        .iter()
+                        .take_while(|&&c| c != 0)
+                        .map(|&c| c as u8 as char)
+                        .collect();
+                    println!(
+                        "Received definition for instrument: {} ({})",
+                        def.hd.instrument_id, symbol
+                    );
+                    instrument_map.insert(def.hd.instrument_id, def.clone());
+                } else if let Some(mbp) = rec.get::<Mbp1Msg>() {
+                    let ticker = if let Some(def) = instrument_map.get(&mbp.hd.instrument_id) {
+                        def.raw_symbol
+                            .iter()
+                            .take_while(|&&c| c != 0)
+                            .map(|&c| c as u8 as char)
+                            .collect()
+                    } else {
+                        format!("{}", mbp.hd.instrument_id)
+                    };
                     ticker_str = ticker.clone();
 
                     let entry =
@@ -126,7 +147,15 @@ pub async fn connect_and_stream(
 
                     updated_quote = Some(entry.clone());
                 } else if let Some(trade) = rec.get::<TradeMsg>() {
-                    let ticker = format!("{}", trade.hd.instrument_id);
+                    let ticker = if let Some(def) = instrument_map.get(&trade.hd.instrument_id) {
+                        def.raw_symbol
+                            .iter()
+                            .take_while(|&&c| c != 0)
+                            .map(|&c| c as u8 as char)
+                            .collect()
+                    } else {
+                        format!("{}", trade.hd.instrument_id)
+                    };
                     ticker_str = ticker.clone();
                     let entry =
                         book_state
