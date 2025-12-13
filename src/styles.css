@@ -91,6 +91,49 @@ button {
   margin-right: 5px;
 }
 
+/* Window Controls */
+.controls-bar {
+  padding: 10px;
+  background-color: #2d2d2d;
+  border-bottom: 1px solid #3d3d3d;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.control-button {
+  padding: 8px 16px;
+  background-color: #007acc;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background-color 0.2s;
+}
+
+.control-button:hover {
+  background-color: #005999;
+}
+
+.control-button:active {
+  background-color: #003d66;
+}
+
+/* Add Rows Window Specific */
+.add-rows-container {
+  padding: 20px;
+  background-color: #1e1e1e;
+  color: #e0e0e0;
+  min-height: 100vh;
+}
+
+.add-rows-container h2 {
+  margin: 0 0 20px 0;
+  color: #e0e0e0;
+  font-size: 18px;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #f6f6f6;

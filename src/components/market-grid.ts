@@ -89,6 +89,12 @@ export class MarketGrid extends LitElement {
   async firstUpdated(_changedProperties: PropertyValues) {
     super.firstUpdated(_changedProperties);
     this.initVTable();
+
+    // Listen for ticker updates from external windows (e.g., add-rows window)
+    document.addEventListener('external-tickers-changed', (e: Event) => {
+      const customEvent = e as CustomEvent;
+      this.handleTickersChanged(customEvent);
+    });
   }
 
   initVTable() {

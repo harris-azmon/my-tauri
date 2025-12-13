@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'path';
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -41,5 +42,12 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     outDir: '../dist',
     emptyOutDir: true,
+    // Multi-page configuration for separate windows
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'src/index.html'),
+        'add-rows': resolve(__dirname, 'src/add-rows.html'),
+      },
+    },
   },
 });
